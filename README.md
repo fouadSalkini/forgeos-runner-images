@@ -1,6 +1,6 @@
 # ForgeOS runner images
 
-Build images for the ForgeOS isolated build runner. Each image is built and published by GitHub Actions to `ghcr.io/wecansync/forgeos-runner-<name>`, tagged with the commit SHA. The runner pins images by digest only.
+Build images for the ForgeOS isolated build runner. Each image is built and published by GitHub Actions to `ghcr.io/fouadsalkini/forgeos-runner-<name>` (temporary home until the wecansync organisation can run Actions), tagged with the commit SHA. The runner pins images by digest only.
 
 | Image | Contents |
 |---|---|
