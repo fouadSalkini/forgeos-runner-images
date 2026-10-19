@@ -1,0 +1,111 @@
+name: Publish Laravel PHP 8.4 runner image
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - images/laravel-php84/**
+      - .github/workflows/laravel-php84.yml
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: runner-image-laravel-php84-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      IMAGE: ghcr.io/wecansync/forgeos-runner-laravel-php84
+    steps:
+      - name: Checkout image source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm64
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push both architectures
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: images/laravel-php84
+          platforms: linux/arm64,linux/amd64
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Record pushed index digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          {
+            printf '## Laravel PHP 8.4 runner image\n\n'
+            printf -- '- Commit tag: `%s:%s`\n' "$IMAGE" "$GITHUB_SHA"
+            printf -- '- Pushed multi-platform index digest: `%s`\n' "$DIGEST"
+            printf -- '- images.allow reference: `%s@%s`\n' "$IMAGE" "$DIGEST"
+            printf '\nPublication alone is not qualification; check the smoke step below.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Smoke test with the runner sandbox
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$IMAGE@$DIGEST"
+          docker pull --platform linux/amd64 "$image"
+          container="$(docker run --detach --platform linux/amd64 \
+            --read-only \
+            --tmpfs /tmp:rw,nosuid,nodev,size=512m \
+            --tmpfs /home/build:rw,nosuid,nodev,size=256m,uid=1000,gid=1000,mode=0700 \
+            --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
+            "$image" sleep infinity)"
+          trap 'docker rm --force "$container" >/dev/null' EXIT
+          docker exec --user 1000:1000 "$container" /bin/sh -c '
+            set -eu
+            test "$(id -u)" = 1000
+            test "$(id -g)" = 1000
+            test "$HOME" = /home/build
+            test "$COMPOSER_HOME" = /home/build/.composer
+            php -r "exit(PHP_MAJOR_VERSION === 8 && PHP_MINOR_VERSION === 4 ? 0 : 1);"
+            php -m > /tmp/php-modules
+            cat /tmp/php-modules
+            for extension in bcmath ctype curl date dom exif fileinfo filter ftp gd gmp hash iconv imagick intl json libxml mbstring mongodb openssl pcntl pcov pcre PDO pdo_pgsql pdo_sqlite pgsql Phar posix random readline Reflection redis session SimpleXML sockets sodium SPL sqlite3 standard tokenizer xdebug xml xmlreader xmlwriter "Zend OPcache" zip zlib; do
+              if ! grep -Fxi -- "$extension" /tmp/php-modules; then
+                printf "Missing PHP extension: %s\n" "$extension" >&2
+                exit 1
+              fi
+            done
+            mkdir -p "$COMPOSER_HOME"
+            touch "$COMPOSER_HOME/.write-probe"
+            rm "$COMPOSER_HOME/.write-probe"
+            composer --version
+            git --version
+            unzip -v >/dev/null
+          '
+          printf '\nSmoke test passed on linux/amd64 as 1000:1000 with a read-only root and no capabilities.\n' >> "$GITHUB_STEP_SUMMARY"
