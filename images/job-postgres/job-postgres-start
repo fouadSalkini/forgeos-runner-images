@@ -1,0 +1,27 @@
+#!/bin/sh
+# Creates the job's empty PostgreSQL cluster on tmpfs, then becomes the server (`postgres` and its options, from
+# DockerRunBuilder::DATABASE_COMMAND). JOB_DATABASE, JOB_USER and JOB_PASSWORD are the fixed, public values the job logs in
+# with. The server shares the job's network namespace, so every login needs a password (initdb's default trusts
+# 127.0.0.1), and the superuser's is random and forgotten here: no one logs in as postgres again.
+set -eu
+umask 077
+[ "${1:-}" = postgres ] || { printf '%s\n' 'job-postgres-start: the command must be postgres' >&2; exit 2; }
+superuser_password=$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')
+[ "${#superuser_password}" = 64 ]
+printf '%s\n' "$superuser_password" | initdb --username=postgres --pwfile=/dev/stdin --auth=scram-sha-256 \
+    --encoding=UTF8 --locale=en_US.UTF-8 --no-sync --no-instructions
+
+# No TCP while it is set up, so the daemon's wait can only reach the finished server.
+pg_ctl start --wait --timeout=40 --options="--listen-addresses='' --unix-socket-directories=/run/postgresql --fsync=off"
+# postgis may be created only by a superuser and the job's user is none, so both extensions are in template1: the job's
+# database, and any other database a parallel test run creates, already has them.
+PGPASSWORD=$superuser_password psql --no-psqlrc --quiet --set=ON_ERROR_STOP=1 --host=/run/postgresql --username=postgres \
+    --set=database="$JOB_DATABASE" --set=user="$JOB_USER" --set=password="$JOB_PASSWORD" template1 <<'SQL'
+CREATE EXTENSION postgis;
+CREATE EXTENSION vector;
+CREATE ROLE :"user" LOGIN CREATEDB PASSWORD :'password';
+CREATE DATABASE :"database" OWNER :"user";
+SQL
+unset superuser_password
+pg_ctl stop --wait --mode=fast
+exec "$@"
