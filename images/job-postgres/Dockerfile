@@ -6,7 +6,7 @@
 FROM docker.io/library/ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b
 
 ENV DEBIAN_FRONTEND=noninteractive
-# PGDG's signing key is checked by its fingerprint; the packages themselves are resolved at build time, as in
+# PGDG's signing key is checked by its fingerprint and must be the only key in the file; the packages themselves are resolved at build time, as in
 # ../forgeos-self. policy-rc.d and createcluster.conf keep the install from starting or creating a server.
 # en_US.UTF-8 is the official postgres image's locale, so text sorts as in most projects' own CI.
 RUN set -eu; \
@@ -16,6 +16,7 @@ RUN set -eu; \
     localedef -i en_US -f UTF-8 en_US.UTF-8; \
     curl -fsSLo /usr/share/keyrings/postgresql.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc; \
     gpg --show-keys --with-colons /usr/share/keyrings/postgresql.asc | grep -q '^fpr:::::::::B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8:$'; \
+    [ "$(gpg --show-keys --with-colons /usr/share/keyrings/postgresql.asc | grep -c '^pub:')" = 1 ]; \
     chmod 0644 /usr/share/keyrings/postgresql.asc; \
     echo 'deb [signed-by=/usr/share/keyrings/postgresql.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' > /etc/apt/sources.list.d/pgdg.list; \
     mkdir -p /etc/postgresql-common; \
