@@ -1,0 +1,47 @@
+#!/bin/sh
+# Creates the job's empty MySQL server on tmpfs, then becomes it (`mysqld` and its options, from
+# DockerRunBuilder::DATABASE_COMMAND). It reads the official image's own MYSQL_DATABASE, MYSQL_USER and MYSQL_PASSWORD (the
+# fixed, public values the job logs in with), so the daemon starts both images with the same command line. Unlike the
+# official start script it never prints root's password: MySQL draws a random one and nobody gets to see it.
+set -eu
+umask 077
+[ "${1:-}" = mysqld ] || { printf '%s\n' 'job-mysql-start: the command must be mysqld' >&2; exit 2; }
+: "${MYSQL_DATABASE:?}" "${MYSQL_USER:?}" "${MYSQL_PASSWORD:?}"
+case "$MYSQL_DATABASE$MYSQL_USER$MYSQL_PASSWORD" in
+    *[!a-z_]*) printf '%s\n' 'job-mysql-start: the database, user and password are lower-case letters and _' >&2; exit 2 ;;
+esac
+socket=/run/mysqld/mysqld.sock
+# Without it a right on *.* cannot leave out a schema.
+set -- "$@" --partial-revokes=ON
+"$@" --initialize-insecure
+
+# No TCP while it is set up, so the daemon's wait can only reach the finished server.
+"$@" --skip-networking --socket="$socket" &
+server=$!
+admin() { mysql --no-defaults --protocol=SOCKET --socket="$socket" --user=root "$@"; }
+i=0
+until admin --execute='SELECT 1' >/dev/null 2>&1; do
+    i=$((i+1))
+    { [ "$i" -lt 200 ] && kill -0 "$server"; } || { printf '%s\n' 'job-mysql-start: the server did not start' >&2; exit 1; }
+    sleep 0.2
+done
+# Named time zones for CONVERT_TZ, as in the official image.
+mysql_tzinfo_to_sql /usr/share/zoneinfo 2>/dev/null | admin mysql
+
+# The rights are exactly what ALL PRIVILEGES means for one database, so a job can migrate, and make views, triggers, routines
+# and events, but on *.*: a project picks its own database names and `artisan test --parallel` adds to them. No right that
+# exists only for the whole server is in the list (FILE, PROCESS, SUPER, CREATE USER, any *_ADMIN), nor GRANT OPTION.
+# The system schemas are taken out again: writing to `mysql` would give accounts, rights and native code (plugins).
+admin >/dev/null <<SQL
+CREATE DATABASE \`$MYSQL_DATABASE\`;
+CREATE USER '$MYSQL_USER'@'%' IDENTIFIED BY '$MYSQL_PASSWORD';
+GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, REFERENCES, INDEX, ALTER, CREATE TEMPORARY TABLES, LOCK TABLES, EXECUTE,
+    CREATE VIEW, SHOW VIEW, CREATE ROUTINE, ALTER ROUTINE, EVENT, TRIGGER ON *.* TO '$MYSQL_USER'@'%';
+REVOKE ALL PRIVILEGES ON mysql.* FROM '$MYSQL_USER'@'%';
+REVOKE ALL PRIVILEGES ON sys.* FROM '$MYSQL_USER'@'%';
+REVOKE SELECT, INSERT, UPDATE, DELETE, DROP, LOCK TABLES ON performance_schema.* FROM '$MYSQL_USER'@'%';
+ALTER USER root@localhost IDENTIFIED BY RANDOM PASSWORD;
+SHUTDOWN;
+SQL
+wait "$server"
+exec "$@"
